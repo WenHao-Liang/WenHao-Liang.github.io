@@ -20,6 +20,7 @@
 // 只读取专用图表容器，避免把原始接龙里的 Mermaid 文本当作代码执行
 const figures = [...document.querySelectorAll(".weekly-mermaid")];
 const chartStates = new WeakMap();
+const restDaysPattern = /^%% rest-days: (\[[^\r\n]*\])[ \t]*$/m;
 
 // sortChartSource 从原始名单配对昵称与天数，仅替换坐标与数值行，并列时沿用名单顺序
 function sortChartSource(source, order) {
@@ -36,8 +37,52 @@ function sortChartSource(source, order) {
     throw new Error("图表名单与整数天数不匹配");
   }
   const indices = names.map((_, index) => index).sort((a, b) => days[b] - days[a] || a - b);
-  return source.replace(labelsPattern, (_, prefix, _data, suffix) => prefix + JSON.stringify(indices.map(index => names[index])) + suffix)
+  const sorted = source.replace(labelsPattern, (_, prefix, _data, suffix) => prefix + JSON.stringify(indices.map(index => names[index])) + suffix)
     .replace(valuesPattern, (_, prefix, _data, suffix) => prefix + JSON.stringify(indices.map(index => days[index])) + suffix);
+  const rests = readRestDays(source, days.length);
+  return rests ? sorted.replace(restDaysPattern, () => "%% rest-days: " + JSON.stringify(indices.map(index => rests[index]))) : sorted;
+}
+
+function readRestDays(source, expectedCount) {
+  const match = source.match(restDaysPattern);
+  if (!match) return null;
+  const rests = JSON.parse(match[1]);
+  if (rests.length !== expectedCount || !rests.every(value => Number.isInteger(value) && value >= 0 && value <= 7)) {
+    throw new Error("图表名单与休息天数不匹配");
+  }
+  return rests;
+}
+
+function addRestLabels(image, source) {
+  const bars = image.querySelectorAll(".plot rect");
+  const rests = readRestDays(source, bars.length);
+  if (!rests) return;
+  // 按柱子中心找标签，避免 Mermaid 省略零天标签时后面的成员串位
+  const labels = new Map([...image.querySelectorAll(".plot text")].map(label => [Number(label.getAttribute("x")), label]));
+  bars.forEach((bar, index) => {
+    const rest = rests[index];
+    if (!rest) return;
+    const center = Number(bar.getAttribute("x")) + Number(bar.getAttribute("width")) / 2;
+    const label = labels.get(center);
+    if (!label) throw new Error("图表休息标记未找到对应柱子");
+    const total = Number(label.textContent.trim());
+    if (!Number.isInteger(total) || total < rest || total > 7) {
+      throw new Error("图表休息天数超出有记录天数");
+    }
+    const lines = [total + "(", "含", String(rest), "天", "休", "息", "卡)"];
+    const lineHeight = 14;
+    const bottom = Number(label.getAttribute("y"));
+    label.textContent = "";
+    label.setAttribute("aria-label", total + "天，含" + rest + "天休息卡");
+    label.setAttribute("class", "weekly-chart-rest-label");
+    lines.forEach((line, row) => {
+      const part = label.ownerDocument.createElementNS(label.namespaceURI, "tspan");
+      part.setAttribute("x", String(center));
+      part.setAttribute("y", String(bottom - (lines.length - 1 - row) * lineHeight));
+      part.textContent = line;
+      label.append(part);
+    });
+  });
 }
 
 // updateChartControls 根据本图的实际溢出和滚动位置显示按钮、禁用已到达的边界
@@ -62,6 +107,10 @@ if (figures.length) {
     chartStates.set(figure, {order: "name", renderedOrder: "name", resetScroll: false});
     const viewport = figure.querySelector(".weekly-chart-scroll");
     const controls = figure.querySelector(".weekly-chart-controls");
+    if (restDaysPattern.test(figure.querySelector("code").textContent)) {
+      viewport.setAttribute("aria-label", "有记录天数柱状图，可左右滚动");
+      controls.querySelector('[data-chart-sort="days"]').textContent = "有记录天数排序";
+    }
     viewport.id = "weekly-chart-scroll-" + index;
     controls.querySelectorAll("button").forEach(button => button.setAttribute("aria-controls", viewport.id));
     controls.addEventListener("click", event => {
@@ -105,7 +154,7 @@ if (figures.length) {
           const scroll = viewport.scrollLeft;
           try {
             const source = sortChartSource(originalSource, order);
-            const {svg} = await mermaid.render("weekly-chart-" + revision++ + "-" + index, source);
+            const {svg} = await mermaid.render("weekly-chart-" + revision++ + "-" + index, source.replace(restDaysPattern, ""));
             if (order !== state.order) continue;
             viewport.innerHTML = svg;
             const image = viewport.querySelector("svg");
@@ -120,6 +169,7 @@ if (figures.length) {
             // Mermaid 的旋转标签仍以中点为锚点，长昵称会上穿柱体；改为尾端对齐
             image.querySelectorAll(".bottom-axis .label text").forEach(label => label.setAttribute("text-anchor", "end"));
             image.querySelectorAll(".plot text").forEach(label => label.setAttribute("font-size", "13"));
+            addRestLabels(image, source);
             // 年图刻度有三位数，向左留出轴标题间距，避免与整数刻度重叠
             image.querySelector(".left-axis .title")?.setAttribute("transform", "translate(-32, 0)");
             // 根据实际图形范围留白，防止满分柱顶数字和长昵称被默认画布裁掉
