@@ -1,0 +1,14 @@
+{{- /* Stack v3.29.0 的外部资源由项目数据提供，Hugo 0.171 已移除 Site.Data */ -}}
+{{- $resources := index hugo.Data.external .Namespace -}}
+{{- if not $resources -}}
+    {{- errorf "Error: external resource '%s' is not found" .Namespace -}}
+{{- end -}}
+{{- range $resources -}}
+    {{- if eq .type "script" -}}
+        <script src="{{ .src }}" crossorigin="anonymous"{{ with .integrity }} integrity="{{ . }}"{{ end }}{{ if .defer }} defer{{ end }}></script>
+    {{- else if eq .type "style" -}}
+        <link rel="stylesheet" href="{{ .src }}" crossorigin="anonymous"{{ with .integrity }} integrity="{{ . }}"{{ end }}>
+    {{- else -}}
+        {{- errorf "Error: unknown external resource type: %s" .type -}}
+    {{- end -}}
+{{- end -}}
